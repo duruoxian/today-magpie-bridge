@@ -18,6 +18,16 @@ import { DEFAULT_PORT } from "./src/providers.mjs";
 import { ensureBridge, watchBridge } from "./src/sidecar.mjs";
 import { flavors, readCredentialInfo } from "./src/credentials.mjs";
 import { signIn, renew, REFRESH_LEAD_MS } from "./src/today-auth.mjs";
+import { readFileSync } from "node:fs";
+
+// 供应商图标：与 Today 客户端一致的渐变方块 + 两个白点（data URI，Magpie 只认 https/data:image）
+const ICON = (() => {
+  try {
+    return "data:image/png;base64," + readFileSync(new URL("./icon.png", import.meta.url)).toString("base64");
+  } catch {
+    return "";
+  }
+})();
 
 const isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const clampInt = (value, fallback, min, max) => {
@@ -107,6 +117,7 @@ function makePlugin(flavor) {
 
       auth: {
         provider: site.id,
+        ...(ICON ? { icon: ICON } : {}),
         refreshLead: REFRESH_LEAD_MS,
         // 续期：Magpie 到期前会调用；返回新令牌则保存
         refresh: (auth) => renew(flavor, auth),
