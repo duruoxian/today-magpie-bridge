@@ -8,6 +8,8 @@ Magpie 插件。一个插件、两个供应商（`today`、`today-global`），�
 
 > Today 没有公开的模型 API。本项目通过分析 Electron 客户端（`app.asar`）并用 CDP 抓包得到真实接口。
 
+> 项目现状、实现要点与排障见 [HANDOFF.md](HANDOFF.md)。
+
 ## 功能
 
 - **一个插件两个供应商**（和 WorkBuddy 插件同款）：
