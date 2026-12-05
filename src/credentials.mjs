@@ -32,6 +32,28 @@ $out=[System.Security.Cryptography.ProtectedData]::Unprotect($in,$null,[System.S
 }
 
 export function readCredentialInfo(flavorName) {
+  const rec = decodeRecord(flavorName);
+  return {
+    identifier: (rec.record.user || {}).identifier || (rec.record.user || {}).email || "",
+    generation: rec.generation ?? 0,
+    expiresAt: rec.record.accessTokenExpiresAt || 0,
+  };
+}
+
+// 长期令牌：CN 是 better-auth 会话令牌，Global 是 OAuth2 refresh_token，都是 32 字符。
+// 只在“登录”那一刻读一次，之后由 Magpie 保存并自行续期。
+export function readSession(flavorName) {
+  const rec = decodeRecord(flavorName);
+  const token = rec.record.refreshCredential;
+  if (!token) throw new Error("Today 凭据里没有会话令牌，请在桌面端重新登录");
+  return {
+    sessionToken: token,
+    identifier: (rec.record.user || {}).identifier || (rec.record.user || {}).email || "",
+    generation: rec.generation ?? 0,
+  };
+}
+
+function decodeRecord(flavorName) {
   const fl = flavors[flavorName];
   if (!fl) throw new Error(`unknown flavor ${flavorName}`);
   const dir = fl.userData;
@@ -41,21 +63,13 @@ export function readCredentialInfo(flavorName) {
   const key = dpapiUnprotect(Buffer.from(ls.os_crypt.encrypted_key, "base64").subarray(5));
   const dec = (name) => {
     const b = readFileSync(join(dir, `account-credentials.${name}`));
-    const { createDecipheriv } = requireCrypto();
     const d = createDecipheriv("aes-256-gcm", key, b.subarray(3, 15));
     d.setAuthTag(b.subarray(b.length - 16));
     return JSON.parse(Buffer.concat([d.update(b.subarray(15, b.length - 16)), d.final()]).toString("utf8"));
   };
   const head = dec("head");
   const slot = dec(`slot-${head.slotIndex === 0 ? "a" : "b"}`);
-  const rec = slot.record;
-  return {
-    identifier: (rec.user || {}).identifier || (rec.user || {}).email || "",
-    generation: slot.generation ?? 0,
-    expiresAt: rec.accessTokenExpiresAt || 0,
-  };
+  return { generation: slot.generation ?? 0, record: slot.record || {} };
 }
 
-// ESM 里不能 require，动态 import 不支持同步；这里用顶层已加载的 node:crypto。
 import { createDecipheriv } from "node:crypto";
-function requireCrypto() { return { createDecipheriv }; }

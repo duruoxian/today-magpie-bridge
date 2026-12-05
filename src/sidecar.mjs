@@ -54,6 +54,7 @@ async function doEnsure({ directory, options = {}, fetchImpl = fetch, log = () =
     ...process.env,
     TODAY_BRIDGE_PORT: String(port),
     TODAY_FLAVOR: String(options.flavor || DEFAULT_FLAVOR),
+    TODAY_BRIDGE_LOG: path.join(dataDir, "bridge.log"),
   };
   log(`starting Today bridge on ${baseUrl}`);
 

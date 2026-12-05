@@ -11,7 +11,7 @@
 import { createServer } from "node:http";
 import { createDecipheriv } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -59,7 +59,19 @@ export const FLAVORS = {
   },
 };
 
-const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
+const LOG_FILE = process.env.TODAY_BRIDGE_LOG || "";
+const log = (msg) => {
+  const line = `${new Date().toISOString()} ${msg}`;
+  console.log(line);
+  // 插件宿主把桥的 stdout 吞掉了，落一份文件好排障
+  if (LOG_FILE) {
+    try {
+      appendFileSync(LOG_FILE, line + String.fromCharCode(10));
+    } catch {
+      /* 日志失败不影响服务 */
+    }
+  }
+};
 
 // ── 凭据 ────────────────────────────────────────────────
 let cachedKey = null;
@@ -114,6 +126,15 @@ function readRecord(flavor) {
   return best.record;
 }
 
+function jwtSub(token) {
+  try {
+    const p = JSON.parse(
+      Buffer.from(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+    );
+    return p.email || p.sub || "";
+  } catch { return ""; }
+}
+
 function jwtExp(token) {
   try {
     const p = JSON.parse(
@@ -125,9 +146,24 @@ function jwtExp(token) {
 
 let tokenCache = { token: "", exp: 0, dir: "" };
 
-async function accessToken(flavor) {
-  const rec = readRecord(flavor);
+// bearerFrom 解析插件发来的 Authorization。JWT 由插件（Magpie）保存并续期，
+// 桥直接用它，不再读桌面凭据文件——桌面客户端关掉也不影响。
+function bearerFrom(req) {
+  const raw = String(req.headers?.authorization || "");
+  const m = raw.match(/^Bearer\s+(.+)$/i);
+  if (!m) return "";
+  const token = m[1].trim();
+  // 粗校验：JWT 三段的才算真令牌；占位 key 之类忽略
+  return token.split(".").length === 3 ? token : "";
+}
+
+async function accessToken(flavor, bearer = "") {
   const now = Math.floor(Date.now() / 1000);
+  if (bearer && jwtExp(bearer) - now > 30) {
+    return bearer;
+  }
+  // 没有 bearer（或过期）：回退桌面凭据文件（用于 curl 调试 / 插件未登录时）
+  const rec = readRecord(flavor);
   if (rec.accessToken && jwtExp(rec.accessToken) - now > 60) {
     tokenCache = { token: rec.accessToken, exp: jwtExp(rec.accessToken), dir: flavor.userData };
     return rec.accessToken;
@@ -177,8 +213,8 @@ const serialize = (fn) => {
   return p;
 };
 
-async function api(flavor, method, path, body, timeout = 120000) {
-  const token = await accessToken(flavor);
+async function api(flavor, method, path, body, timeout = 120000, bearer = "") {
+  const token = await accessToken(flavor, bearer);
   const r = await fetch(flavor.api + path, {
     method,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -211,15 +247,15 @@ function saveModelCache(flavor, ids) {
   } catch { /* 缓存写不进去不影响使用 */ }
 }
 
-async function probeSelectable(flavor) {
+async function probeSelectable(flavor, bearer = "") {
   let all = [];
   try {
-    const j = await api(flavor, "GET", "/v1/llm/models");
+    const j = await api(flavor, "GET", "/v1/llm/models", undefined, 120000, bearer);
     all = (j.models || []).map((m) => m.modelId).filter(Boolean);
   } catch {
     return [];
   }
-  const token = await accessToken(flavor);
+  const token = await accessToken(flavor, bearer);
   const ok = [];
   for (const id of all) {
     try {
@@ -242,14 +278,14 @@ async function probeSelectable(flavor) {
   return ok;
 }
 
-async function listModels(flavor) {
+async function listModels(flavor, bearer = "") {
   if (modelsCache.dir === flavor.userData && modelsCache.ids.length && Date.now() - modelsCache.at < MODEL_CACHE_TTL) {
     return modelsCache.ids;
   }
   const cached = loadModelCache(flavor);
   let ids = cached || DEFAULT_MODELS;
   if (process.env.TODAY_PROBE_MODELS === "1") {
-    const probed = await probeSelectable(flavor);
+    const probed = await probeSelectable(flavor, bearer);
     if (probed.length) {
       ids = probed;
       saveModelCache(flavor, probed);
@@ -260,10 +296,10 @@ async function listModels(flavor) {
 }
 
 // 账号级模型选择：PUT /v1/pricing/model-option {optionId:"model.<id>"}
-async function selectModel(flavor, id) {
+async function selectModel(flavor, id, bearer = "") {
   const r = await fetch(`${flavor.api}/v1/pricing/model-option`, {
     method: "PUT",
-    headers: { Authorization: `Bearer ${await accessToken(flavor)}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${await accessToken(flavor, bearer)}`, "Content-Type": "application/json" },
     body: JSON.stringify({ optionId: `model.${id}` }),
     signal: AbortSignal.timeout(15000),
   });
@@ -328,10 +364,10 @@ function buildPrompt(messages) {
   return parts.join("\n\n");
 }
 
-async function ask(flavor, messages, modelId, { timeoutMs = 180000, pollMs = 1000 } = {}) {
+async function ask(flavor, messages, modelId, { timeoutMs = 180000, pollMs = 1000, bearer = "" } = {}) {
   return serialize(async () => {
     try {
-      await selectModel(flavor, modelId);
+      await selectModel(flavor, modelId, bearer);
     } catch (e) {
       // 国际版免费账号无权切模型（403 auth.forbidden），但对话本身可用：
       // 不切换，直接用账号当前选中的模型回答，并如实记日志。
@@ -342,13 +378,13 @@ async function ask(flavor, messages, modelId, { timeoutMs = 180000, pollMs = 100
     const existing = getThread(key);
     const body = { message: prompt, clientMessageId: randomId() };
     if (existing) body.threadId = existing;
-    const sent = await api(flavor, "POST", "/v1/messages", body);
+    const sent = await api(flavor, "POST", "/v1/messages", body, 120000, bearer);
     const threadId = sent.threadId;
     threads.set(key, { id: threadId, at: Date.now() });
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
       await new Promise((r) => setTimeout(r, pollMs));
-      const page = await api(flavor, "GET", `/v1/messages?threadId=${encodeURIComponent(threadId)}`, undefined, 30000);
+      const page = await api(flavor, "GET", `/v1/messages?threadId=${encodeURIComponent(threadId)}`, undefined, 30000, bearer);
       const msgs = (page.data || []).filter((m) => m.threadId === threadId);
       const last = msgs[msgs.length - 1];
       if (last && last.role === "assistant" && last.isFinal) {
@@ -403,13 +439,16 @@ export function createTodayServer({ flavor = FLAVORS[DEFAULT_FLAVOR] } = {}) {
   return createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || HOST}`);
     const fl = flavorOf(req, url);
+    const bearer = bearerFrom(req);
     try {
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
         let account = "";
         let models = [];
         try {
-          account = (readRecord(fl).user || {}).identifier || "";
-          models = await listModels(fl);
+          account = bearer
+            ? (jwtSub(bearer) || "signed-in (Magpie)")
+            : ((readRecord(fl).user || {}).identifier || "");
+          models = await listModels(fl, bearer);
         } catch (e) {
           return sendJson(res, 503, { status: "error", bridge: "today", version: VERSION, error: e.message });
         }
@@ -420,7 +459,7 @@ export function createTodayServer({ flavor = FLAVORS[DEFAULT_FLAVOR] } = {}) {
         });
       }
       if (req.method === "GET" && url.pathname === "/v1/models") {
-        const ids = await listModels(fl);
+        const ids = await listModels(fl, bearer);
         return sendJson(res, 200, {
           object: "list",
           data: ids.map((id) => ({
@@ -446,7 +485,7 @@ export function createTodayServer({ flavor = FLAVORS[DEFAULT_FLAVOR] } = {}) {
         if (Array.isArray(body.tools) && body.tools.length) {
           log(`tools ignored (Today has no function calling): ${body.tools.length}`);
         }
-        const { text, ms } = await ask(fl, messages, model);
+        const { text, ms } = await ask(fl, messages, model, { bearer });
         log(`${model} ok ${ms}ms ${text.length} chars`);
         if (body.stream) {
           res.writeHead(200, {
@@ -474,7 +513,7 @@ export function createTodayServer({ flavor = FLAVORS[DEFAULT_FLAVOR] } = {}) {
         const messages = [];
         if (body.system) messages.push({ role: "system", content: body.system });
         for (const m of body.messages || []) messages.push(m);
-        const { text, ms } = await ask(fl, messages, model);
+        const { text, ms } = await ask(fl, messages, model, { bearer });
         log(`anthropic ${model} ok ${ms}ms`);
         return sendJson(res, 200, {
           id: `msg_${randomId().replace(/-/g, "").slice(0, 24)}`,
