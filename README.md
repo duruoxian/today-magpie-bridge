@@ -1,0 +1,129 @@
+# today-magpie-bridge
+
+把 **Today 桌面客户端**（Today CN，`todayai.cn`）的登录会话逆向复用成 OpenAI / Anthropic 兼容接口，做成 Magpie 插件：
+桥随 Magpie 启动、随 Magpie 退出，供应商是 Magpie 原生供应商，在设置页里和其它供应商一样可改。
+
+> Today 没有公开的模型 API。本项目通过分析客户端（Electron，`app.asar`）得到的接口与鉴权流程实现本地桥。
+
+## 架构
+
+```
+Agent (ZCode/OpenCode/…)
+   │
+   ▼
+Magpie 网关 127.0.0.1:3425
+   │  provider = today（原生自定义供应商，url=http://127.0.0.1:18542/v1）
+   ▼
+本桥 127.0.0.1:18542（本插件启动/看护）
+   │
+   ▼
+api.todayai.cn   （复用 Today 客户端登录态）
+```
+
+## 逆向结论（2026-12-05，Today CN 1.29.0）
+
+### 端点
+
+| 用途 | 请求 |
+|---|---|
+| 登录态 → 短期 JWT | `GET https://auth.todayai.cn/api/auth/token`，`Authorization: Bearer <session token>`，`Origin: http://today-desktop.localhost`；返回 `{token}`，有效期 **10 分钟** |
+| 模型目录 | `GET https://api.todayai.cn/v1/llm/models` → `{models:[{modelId}]}`（42 个） |
+| 切换模型（账号级） | `PUT /v1/pricing/model-option`，body `{"optionId":"model.<modelId>"}` |
+| 发消息 | `POST /v1/messages`，body `{"message":"…","clientMessageId":"<uuid>"}` → `202 {threadId}` |
+| 取回复 | `GET /v1/messages?threadId=<id>` → `{data:[{role,content,isFinal,…}]}`，轮询到 `role=assistant && isFinal` |
+| 套餐 | `GET /v1/pricing/status` → plan、有效期、用量 |
+| 健康 | `GET /health`（公开）、`GET /v1/users/me`（需 Bearer） |
+
+**没有** OpenAI 风格 `/v1/chat/completions`（404），也**没有** function calling —— 工具定义会被服务端忽略。这是纯聊天接口。
+
+### 凭据存放（Electron safeStorage）
+
+```
+%APPDATA%\Today CN\Local State          → os_crypt.encrypted_key（DPAPI 保护 32B AES key）
+%APPDATA%\Today CN\account-credentials.head    (v10 = nonce|tag|AES-GCM)
+%APPDATA%\Today CN\account-credentials.slot-a  → {generation, record:{accessToken, refreshCredential, user}}
+%APPDATA%\Today CN\account-credentials.slot-b  → 同上，双槽轮换
+```
+
+解密流程：DPAPI 解 `os_crypt.encrypted_key`（去掉 `DPAPI` 前缀）→ AES-256-GCM 解槽位。
+`record.refreshCredential` 是 better-auth 会话令牌（32 字符），换 JWT 用。
+`record.accessToken` 是当前 10 分钟 JWT。
+
+**桥不保存任何凭据**，每次请求现读现解；客户端退出登录/重新登录后自动跟随。
+
+### 模型授权（重要）
+
+`GET /v1/llm/models` 列的是**平台支持的全部 42 个模型**，但每个账号实际只有部分授权：
+
+- 有授权的模型：`PUT /v1/pricing/model-option` → **200**
+- 无授权的模型：瞬间 **503 `pricing.store_unavailable`**（不是服务挂了，也不是限流）
+
+本机账号（`manual_internal` 授权）2026-12-05 实测**可选 11 个**：
+
+```
+deepseek-v4.1-flash  glm-5.4  glm-5.3  glm-5.3-flash
+qwen3.8-max  qwen3.8-flash  hy4  hy4-flash
+kimi-k3.1-pro  kimi-k3.1-pro-highspeed  minimax-m4
+```
+
+其余 31 个（claude-*、gpt-*、grok-*、deepseek-v4-pro、doubao-*、qwen3.7-*、
+glm-5.1/5.2、minimax-m3*、mimo、inkling、kimi-k2.6 等）全部 `pricing.store_unavailable`。
+
+> 该接口有**速率限制**：连续快速 PUT 会让正常模型也短暂返回 503，所以桥不做实时全量探测，
+> 默认用实测白名单。要重新探测：`TODAY_PROBE_MODELS=1 node bridge.mjs`（每 1.5 秒一个，结果缓存 24 小时）。
+
+### 已知限制
+
+- 无工具调用（ZCode 里只能当问答模型）
+- 模型选择是账号级全局的，改模型会影响 Today 客户端本身（桥内串行化）
+- 回复靠轮询（~1 秒），不是真流式；流式请求一次吐完
+- 历史消息压平成一段文本（Today 单条 message 接口）
+- 每次回复 4–7 秒
+
+## 安装
+
+1. 保证 Today 桌面端已登录（`C:\Program Files\Today CN`）。
+2. 本目录注册为 Magpie 插件：
+
+```
+magpie plugin add D:\study\项目\today-magpie-bridge
+```
+
+3. 确认桥在线：`curl http://127.0.0.1:18542/health`。
+4. 加供应商（插件宿主启动桥后，Magpie 里）：
+
+```
+magpie provider add Today name=Today url=http://127.0.0.1:18542/v1 key=today-bridge models=deepseek-v4.1-flash,glm-5.4,glm-5.3,glm-5.3-flash,qwen3.8-max,qwen3.8-flash,hy4,hy4-flash,kimi-k3.1-pro,kimi-k3.1-pro-highspeed,minimax-m4
+```
+
+5. 同步到 ZCode：`magpie sync`，然后在 ZCode 里选 `today/…`。
+6. 账号升级、授权模型变多后，重新探测：`TODAY_PROBE_MODELS=1 node bridge.mjs`，再
+   `magpie provider set today models=<新列表>` + `magpie sync`。
+
+## 手动运行（调试）
+
+```
+node bridge.mjs                       # 默认 18542，国内版
+TODAY_FLAVOR=global node bridge.mjs   # 国际版（Today，未登录时 /health 报错）
+TODAY_BRIDGE_PORT=18600 node bridge.mjs
+```
+
+## 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `TODAY_BRIDGE_PORT` | 端口，默认 18542 |
+| `TODAY_BRIDGE_HOST` | 监听地址，默认 127.0.0.1 |
+| `TODAY_FLAVOR` | `cn`（默认）或 `global` |
+| `TODAY_API` / `TODAY_AUTH` | 覆盖 API / 登录地址 |
+
+## 卸载
+
+```
+magpie plugin rm D:\study\项目\today-magpie-bridge
+magpie provider rm today
+```
+
+## 声明
+
+仅供个人学习研究，复用自己账号的登录态。请遵守 Today 的服务条款；接口随时可能变化，本项目不保证可用性。

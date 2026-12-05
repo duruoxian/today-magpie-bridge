@@ -1,0 +1,35 @@
+{
+  "name": "today-magpie-bridge",
+  "version": "0.1.0",
+  "description": "Magpie plugin: reuses the signed-in Today desktop client as an OpenAI/Anthropic-compatible local bridge (Today has no public model API)",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "bridge.mjs",
+    "src",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "provider",
+    "today",
+    "todayai"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "magpie": {
+    "name": "Today Bridge",
+    "summary": {
+      "en": "Starts a local bridge that turns the signed-in Today desktop client into an OpenAI/Anthropic-compatible endpoint, and stops it with Magpie. The Today provider itself is a normal Magpie provider.",
+      "zh": "用本地桥复用已登录的 Today 桌面客户端，暴露 OpenAI / Anthropic 兼容接口；桥随 Magpie 启动、随 Magpie 退出。Today 供应商本身是 Magpie 原生供应商。"
+    },
+    "icon": "file:icon.svg"
+  }
+}
