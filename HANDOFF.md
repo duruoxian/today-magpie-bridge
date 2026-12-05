@@ -1,8 +1,8 @@
 # 交接文档 / HANDOFF
 
-> 最后更新：2026-12-05 22:30
+> 最后更新：2026-12-06 01:40
 > 仓库：`D:\study\项目\today-magpie-bridge`（GitHub `duruoxian/today-magpie-bridge`，公开）
-> 当前版本：`0.2.0`，最新 commit `7c5da0f`
+> 当前版本：`0.3.0`
 
 ## 一、项目是什么
 
@@ -92,6 +92,9 @@ Magpie 侧：
 4. **sidecar 版本校验**：`isOurBridge` 比对 `package.json` 版本和 `/health` 的 `version`，不一致就杀掉旧桥重启。否则插件重装后旧桥进程会被复用，新代码不生效。
 5. **图标必须是 `https://` 或 `data:image/`**：`file:icon.svg` 不生效，会显示默认方块。
 6. **桥日志**：`TODAY_BRIDGE_LOG`（sidecar 自动设成 `~/.config/magpie/today/bridge.log`），插件宿主会吞掉 stdout。
+7. **额度卡**：`auth.usage` → `src/today-usage.mjs` 读 `GET /v1/pricing/status`；主窗口用 `usage.progress`
+   （已用百分比）并参与路由，`breakdown.items` 每项作 `aside: true` 只展示。`plan` 取 `display.title`，
+   `until` 取 `entitlementEndsAt`。字段契约见 Magpie `host.js` 的 `usageOf`。
 
 ## 六、常见问题（踩过的坑）
 

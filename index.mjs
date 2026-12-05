@@ -18,6 +18,7 @@ import { DEFAULT_PORT } from "./src/providers.mjs";
 import { ensureBridge, watchBridge } from "./src/sidecar.mjs";
 import { flavors, readCredentialInfo } from "./src/credentials.mjs";
 import { signIn, renew, REFRESH_LEAD_MS } from "./src/today-auth.mjs";
+import { readUsage } from "./src/today-usage.mjs";
 import { readFileSync } from "node:fs";
 
 // 供应商图标：与 Today 客户端一致的渐变方块 + 两个白点（data URI，Magpie 只认 https/data:image）
@@ -121,6 +122,8 @@ function makePlugin(flavor) {
         refreshLead: REFRESH_LEAD_MS,
         // 续期：Magpie 到期前会调用；返回新令牌则保存
         refresh: (auth) => renew(flavor, auth),
+        // 额度卡：套餐 + 用量（主窗口参与路由，分项只展示）
+        usage: (getAuth) => readUsage(flavor, getAuth),
         async loader(getAuth) {
           const auth = await getAuth();
           if (!auth?.access) return {};

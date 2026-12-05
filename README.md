@@ -28,8 +28,13 @@ Magpie 插件。一个插件、两个供应商（`today`、`today-global`），�
   1× 模型之间切换。
 - **桥里不存凭据**：每个请求带 Magpie 发来的 `Authorization: Bearer <JWT>`；只有不带令牌的
   curl 调试才回退读桌面凭据文件。
+- **额度卡**：供应商行显示套餐（Pro / Free）、整体用量、重置时间，以及分项用量
+  （Complex tasks / Scheduled Tasks / Daily Brief / Memory Updates / Cloud Computer），
+  数据来自 `GET /v1/pricing/status`。
 
 ## 安装
+
+**前提**：Windows（读桌面端凭据走 DPAPI），机器上有 **Node.js ≥ 22**（桥由 `node` 启动，见 `src/sidecar.mjs`）。
 
 ```bash
 # 1. 桌面端先登录一次（国内版和/或国际版）
@@ -161,6 +166,9 @@ renewed by Magpie, so **the desktop client does not need to stay open**.
 - **Real per-account model switching** via the client's own endpoint
   `PUT /v1/model-services/selection` — free accounts can switch among their 1× models.
 - **No credentials in the bridge.** Every request carries `Authorization: Bearer <JWT>` from Magpie.
+- **Usage card.** The provider row shows the plan (Pro / Free), overall usage, its reset, and the
+  breakdown (Complex tasks / Scheduled Tasks / Daily Brief / Memory Updates / Cloud Computer),
+  read from `GET /v1/pricing/status`.
 
 ### Install
 
