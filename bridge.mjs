@@ -22,23 +22,33 @@ const API = process.env.TODAY_API || "https://api.todayai.cn";
 const AUTH = process.env.TODAY_AUTH || "https://auth.todayai.cn";
 const ORIGIN = "http://today-desktop.localhost";
 const DEFAULT_FLAVOR = process.env.TODAY_FLAVOR || "cn"; // cn | global
-// 2026-12-05 在本机 Today CN 账号上逐个 PUT 实测可选的模型。
-// /v1/llm/models 列的是平台全部（42 个），但账号只有部分授权；未授权的 PUT
-// /v1/pricing/model-option 会立即回 503 pricing.store_unavailable。
-// 该接口另有速率限制（连续快速 PUT 会误报 503），所以不做实时全量探测。
-export const DEFAULT_MODELS = [
-  "deepseek-v4.1-flash",
-  "glm-5.4",
-  "glm-5.3",
-  "glm-5.3-flash",
-  "qwen3.8-max",
-  "qwen3.8-flash",
-  "hy4",
-  "hy4-flash",
-  "kimi-k3.1-pro",
-  "kimi-k3.1-pro-highspeed",
-  "minimax-m4",
-];
+// 切换模型走 PUT /v1/model-services/selection {optionId:"model.<id>"}（客户端真实用的接口，
+// 免费账号也能在 1× 模型之间切）。不可用的模型回 404 model_selection.option_unavailable。
+// 2026-12-05 实测：
+//   国内版 42 个里可选 11 个；国际版 40 个里可选 4 个（都是 1× 免费模型）。
+export const DEFAULT_MODELS = {
+  cn: [
+    "deepseek-v4.1-flash",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "hy4",
+    "hy4-flash",
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
+    "minimax-m4",
+  ],
+  global: [
+    "deepseek-v4.1-flash",
+    "glm-5.3-flash",
+    "qwen3.8-flash",
+    "gpt-6-luna",
+  ],
+};
+
+const defaultsFor = (flavor) => DEFAULT_MODELS[flavor === FLAVORS.global ? "global" : "cn"];
 
 // 两套安装：Today CN（国内）与 Today（国际）。数据目录与默认模型接口不同。
 export const FLAVORS = {
@@ -259,20 +269,19 @@ async function probeSelectable(flavor, bearer = "") {
   const ok = [];
   for (const id of all) {
     try {
-      const r = await fetch(`${flavor.api}/v1/pricing/model-option`, {
+      const r = await fetch(`${flavor.api}/v1/model-services/selection`, {
         method: "PUT",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ optionId: `model.${id}` }),
         signal: AbortSignal.timeout(15000),
       });
       if (r.ok) ok.push(id);
-      else if (r.status === 502 || r.status === 503) break; // 命中速率限制，本次探测作废
     } catch { /* 单个失败跳过 */ }
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 400));
   }
   // 探测会改账号选择，切回默认
   if (ok.length) {
-    try { await selectModel(flavor, DEFAULT_MODELS.find((m) => ok.includes(m)) || ok[0]); } catch { /* ignore */ }
+    try { await selectModel(flavor, defaultsFor(flavor).find((m) => ok.includes(m)) || ok[0]); } catch { /* ignore */ }
   }
   log(`probe: ${ok.length}/${all.length} selectable`);
   return ok;
@@ -283,7 +292,7 @@ async function listModels(flavor, bearer = "") {
     return modelsCache.ids;
   }
   const cached = loadModelCache(flavor);
-  let ids = cached || DEFAULT_MODELS;
+  let ids = cached || defaultsFor(flavor);
   if (process.env.TODAY_PROBE_MODELS === "1") {
     const probed = await probeSelectable(flavor, bearer);
     if (probed.length) {
@@ -295,15 +304,26 @@ async function listModels(flavor, bearer = "") {
   return ids;
 }
 
-// 账号级模型选择：PUT /v1/pricing/model-option {optionId:"model.<id>"}
+// 账号级模型选择。客户端用的是 /v1/model-services/selection；旧接口
+// /v1/pricing/model-option 只在它不认识时兜底。
 async function selectModel(flavor, id, bearer = "") {
-  const r = await fetch(`${flavor.api}/v1/pricing/model-option`, {
-    method: "PUT",
-    headers: { Authorization: `Bearer ${await accessToken(flavor, bearer)}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ optionId: `model.${id}` }),
-    signal: AbortSignal.timeout(15000),
+  const token = await accessToken(flavor, bearer);
+  const body = JSON.stringify({ optionId: `model.${id}` });
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const first = await fetch(`${flavor.api}/v1/model-services/selection`, {
+    method: "PUT", headers, body, signal: AbortSignal.timeout(15000),
   });
-  if (!r.ok) throw new Error(`select ${id}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  if (first.ok) return;
+  const text = await first.text();
+  if (first.status === 404) {
+    // 老版本或别的 realm：退回 pricing 接口
+    const r = await fetch(`${flavor.api}/v1/pricing/model-option`, {
+      method: "PUT", headers, body, signal: AbortSignal.timeout(15000),
+    });
+    if (r.ok) return;
+    throw new Error(`select ${id}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  }
+  throw new Error(`select ${id}: ${first.status} ${text.slice(0, 200)}`);
 }
 
 // ── 会话 ────────────────────────────────────────────────
