@@ -1,137 +1,6 @@
 # today-magpie-bridge
 
-**English** · [中文](#中文)
-
-A Magpie plugin that reverse-engineers the **Today desktop client** (Today CN / Today Global) into
-OpenAI- and Anthropic-compatible endpoints. One plugin, two providers (`today`, `today-global`),
-each with its own sign-in state. The bridge starts and stops with Magpie; tokens are stored and
-renewed by Magpie, so **the desktop client does not need to stay open**.
-
-> Today ships no public model API. This project was built by analysing the Electron client
-> (`app.asar`) and capturing its real traffic over CDP.
-
----
-
-## Features
-
-- **Two providers from one plugin** (same pattern as the WorkBuddy plugin):
-  | Provider id | Name | Client | API |
-  |---|---|---|---|
-  | `today` | Today CN | `C:\Program Files\Today CN`, data `%APPDATA%\Today CN` | `api.todayai.cn` |
-  | `today-global` | Today Global | `C:\Program Files\Today`, data `%APPDATA%\Today` | `api.today.ai` |
-- **Sign in inside Magpie.** Clicking Sign in reads the desktop session token once, exchanges it for
-  a JWT and stores it in `plugin-auth.json`. Magpie renews it automatically (CN JWT lives 10 minutes,
-  Global ~1 hour); a revoked token falls back to the desktop credentials once.
-- **OpenAI + Anthropic endpoints** on the local bridge: `POST /v1/chat/completions`,
-  `POST /v1/messages`, `GET /v1/models` (stream is synthesised).
-- **Real per-account model switching** via the client's own endpoint
-  `PUT /v1/model-services/selection` — free accounts can switch among their 1× models.
-- **No credentials in the bridge.** Every request carries `Authorization: Bearer <JWT>` from Magpie.
-  The bridge only reads the desktop files when called without a token (curl debugging).
-
-## Install
-
-```bash
-# 1. Today desktop must be signed in once (CN and/or Global).
-# 2. Install the plugin from GitHub:
-magpie plugin add https://github.com/duruoxian/today-magpie-bridge
-
-# 3. Sign in to each provider you want (reads the desktop session token once):
-magpie plugin login today
-magpie plugin login today-global
-
-# 4. Sync models to your agents:
-magpie sync
-```
-
-Then pick `today/<model>` or `today-global/<model>` in ZCode / OpenCode / any Magpie-connected agent.
-
-## Architecture
-
-```
-Agent (ZCode / OpenCode / …)
-   │
-   ▼
-Magpie gateway 127.0.0.1:3425
-   │  provider = today | today-global
-   │  baseURL = http://127.0.0.1:18542/v1, header X-Today-Flavor: cn|global
-   ▼
-today-magpie-bridge  127.0.0.1:18542   (started and watched by the plugin)
-   │
-   ▼
-api.todayai.cn (CN)  /  api.today.ai (Global)
-```
-
-## Reverse-engineered API
-
-| Purpose | Request |
-|---|---|
-| Session token → short-lived JWT (CN) | `GET https://auth.todayai.cn/api/auth/token`, `Authorization: Bearer <session token>`, `Origin: http://today-desktop.localhost` → `{token}` (10 min) |
-| Refresh token → JWT (Global) | `POST https://auth.today.ai/api/auth/oauth2/token` (form: `grant_type=refresh_token`, `client_id`, `refresh_token`, `resource=https://api.today.ai`) → `{access_token, refresh_token, expires_in}` |
-| Model catalogue | `GET /v1/llm/models` → `{models:[{modelId}]}` (CN 42, Global 40) |
-| Switch model (account-wide) | `PUT /v1/model-services/selection` `{"optionId":"model.<id>"}`; unavailable models → `404 model_selection.option_unavailable`. (`PUT /v1/pricing/model-option` is Pro/admin only and returns 403 `auth.forbidden` for free accounts.) |
-| Send message | `POST /v1/messages` `{"message":"…","clientMessageId":"<uuid>"}` → `202 {threadId}` |
-| Read reply | `GET /v1/messages?threadId=<id>` → poll until `role == assistant && isFinal` |
-| Plan / usage | `GET /v1/pricing/status` |
-| Health | `GET /health` (public), `GET /v1/users/me` (Bearer) |
-
-There is **no** OpenAI-style `/v1/chat/completions` upstream (404) and **no** function calling —
-tool definitions are ignored by the server. This is plain chat.
-
-### Credential storage (Electron safeStorage)
-
-```
-%APPDATA%\Today CN\Local State                 → os_crypt.encrypted_key (DPAPI, 32-byte AES key)
-%APPDATA%\Today CN\account-credentials.head     (v10 = nonce|tag|AES-GCM)
-%APPDATA%\Today CN\account-credentials.slot-a   → {generation, record:{accessToken, refreshCredential, user}}
-%APPDATA%\Today CN\account-credentials.slot-b   → same, two-slot rotation
-```
-
-Decrypt: DPAPI-unprotect `os_crypt.encrypted_key` (strip the `DPAPI` prefix) → AES-256-GCM on the slot.
-`record.refreshCredential` is the 32-char better-auth session token (CN) or OAuth2 refresh token (Global).
-
-### Model availability (measured 2026-12-05)
-
-- **Today CN — 11 selectable**: `deepseek-v4.1-flash`, `glm-5.4`, `glm-5.3`, `glm-5.3-flash`,
-  `qwen3.8-max`, `qwen3.8-flash`, `hy4`, `hy4-flash`, `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `minimax-m4`
-- **Today Global (free plan) — 4 selectable** (all 1× free): `deepseek-v4.1-flash`,
-  `glm-5.3-flash`, `qwen3.8-flash`, `gpt-6-luna`
-- Everything else returns `model_selection.option_unavailable`. Re-probe with
-  `TODAY_PROBE_MODELS=1 node bridge.mjs` (400 ms per model, cached 24 h).
-
-## Limitations
-
-- **No tool calling.** Today's message API does not expose tools; Magpie models are chat-only.
-- **Model selection is account-wide** — switching in Magpie also changes the model in the Today client.
-- Replies are **polled** (~1 s), not truly streamed; 4–7 s per reply.
-- Chat history is flattened into one text message per request.
-- Today Global's free plan cannot use Claude / GPT-6 Astra / Grok models.
-
-## Environment variables
-
-| Variable | Meaning |
-|---|---|
-| `TODAY_BRIDGE_PORT` | Port (default `18542`) |
-| `TODAY_BRIDGE_HOST` | Bind address (default `127.0.0.1`) |
-| `TODAY_FLAVOR` | `cn` (default) or `global` for a manual run |
-| `TODAY_API` / `TODAY_AUTH` | Override API / auth base URLs |
-| `TODAY_PROBE_MODELS` | `1` = probe selectable models and cache the result |
-| `TODAY_BRIDGE_LOG` | Path to the bridge log (set automatically by the plugin) |
-
-## Uninstall
-
-```bash
-magpie plugin rm https://github.com/duruoxian/today-magpie-bridge
-```
-
-## Disclaimer
-
-For personal study and research only — it reuses the sign-in of your own account. Respect Today's
-terms of service. The upstream API may change at any time; no availability guarantee.
-
----
-
-## 中文
+[English](#english) · **中文**
 
 把 **Today 桌面客户端**（国内版 Today CN / 国际版 Today Global）逆向复用成 OpenAI / Anthropic 兼容接口的
 Magpie 插件。一个插件、两个供应商（`today`、`today-global`），各自登录、各自显示状态。
@@ -139,7 +8,7 @@ Magpie 插件。一个插件、两个供应商（`today`、`today-global`），�
 
 > Today 没有公开的模型 API。本项目通过分析 Electron 客户端（`app.asar`）并用 CDP 抓包得到真实接口。
 
-### 功能
+## 功能
 
 - **一个插件两个供应商**（和 WorkBuddy 插件同款）：
 
@@ -158,7 +27,7 @@ Magpie 插件。一个插件、两个供应商（`today`、`today-global`），�
 - **桥里不存凭据**：每个请求带 Magpie 发来的 `Authorization: Bearer <JWT>`；只有不带令牌的
   curl 调试才回退读桌面凭据文件。
 
-### 安装
+## 安装
 
 ```bash
 # 1. 桌面端先登录一次（国内版和/或国际版）
@@ -175,7 +44,9 @@ magpie sync
 
 然后在 ZCode / OpenCode 等客户端里选 `today/<模型>` 或 `today-global/<模型>`。
 
-### 架构
+> 更新插件后的顺序：重装 → 重启 Magpie → `magpie sync` → 实测。Magpie 有时会沿用旧的内存副本。
+
+## 架构
 
 ```
 Agent（ZCode / OpenCode / …）
@@ -191,7 +62,7 @@ today-magpie-bridge  127.0.0.1:18542（插件启动并看护）
 api.todayai.cn（国内）  /  api.today.ai（国际）
 ```
 
-### 逆向结论
+## 逆向结论
 
 | 用途 | 请求 |
 |---|---|
@@ -228,7 +99,7 @@ api.todayai.cn（国内）  /  api.today.ai（国际）
 - 其余模型返回 `model_selection.option_unavailable`。重新探测：
   `TODAY_PROBE_MODELS=1 node bridge.mjs`（每个模型 400 毫秒，结果缓存 24 小时）。
 
-### 已知限制
+## 已知限制
 
 - **没有工具调用**：Today 的消息接口不暴露工具，Magpie 里的模型只能纯聊天。
 - **模型选择是账号级的**：在 Magpie 里切模型也会改变 Today 客户端里的选择。
@@ -236,7 +107,7 @@ api.todayai.cn（国内）  /  api.today.ai（国际）
 - 历史消息会被压平成一条文本发送。
 - 国际版 free 套餐用不了 Claude / GPT-6 Astra / Grok 等付费模型。
 
-### 环境变量
+## 环境变量
 
 | 变量 | 作用 |
 |---|---|
@@ -247,12 +118,133 @@ api.todayai.cn（国内）  /  api.today.ai（国际）
 | `TODAY_PROBE_MODELS` | `1` = 探测可选模型并缓存结果 |
 | `TODAY_BRIDGE_LOG` | 桥日志路径（插件会自动设置） |
 
-### 卸载
+## 卸载
 
 ```bash
 magpie plugin rm https://github.com/duruoxian/today-magpie-bridge
 ```
 
-### 声明
+## 声明
 
 仅供个人学习研究，复用自己账号的登录态。请遵守 Today 的服务条款；上游接口随时可能变化，不保证可用性。
+
+---
+
+## English
+
+*Optional. The Chinese section above is the primary documentation.*
+
+A Magpie plugin that reverse-engineers the **Today desktop client** (Today CN / Today Global) into
+OpenAI- and Anthropic-compatible endpoints. One plugin, two providers (`today`, `today-global`),
+each with its own sign-in state. The bridge starts and stops with Magpie; tokens are stored and
+renewed by Magpie, so **the desktop client does not need to stay open**.
+
+> Today ships no public model API. This project was built by analysing the Electron client
+> (`app.asar`) and capturing its real traffic over CDP.
+
+### Features
+
+- **Two providers from one plugin** (same pattern as the WorkBuddy plugin):
+
+  | Provider id | Name | Client | API |
+  |---|---|---|---|
+  | `today` | Today CN | `C:\Program Files\Today CN`, data `%APPDATA%\Today CN` | `api.todayai.cn` |
+  | `today-global` | Today Global | `C:\Program Files\Today`, data `%APPDATA%\Today` | `api.today.ai` |
+
+- **Sign in inside Magpie.** Clicking Sign in reads the desktop session token once, exchanges it for
+  a JWT and stores it in `plugin-auth.json`. Magpie renews it automatically; a revoked token falls
+  back to the desktop credentials once.
+- **OpenAI + Anthropic endpoints** on the local bridge: `POST /v1/chat/completions`,
+  `POST /v1/messages`, `GET /v1/models` (stream is synthesised).
+- **Real per-account model switching** via the client's own endpoint
+  `PUT /v1/model-services/selection` — free accounts can switch among their 1× models.
+- **No credentials in the bridge.** Every request carries `Authorization: Bearer <JWT>` from Magpie.
+
+### Install
+
+```bash
+magpie plugin add https://github.com/duruoxian/today-magpie-bridge
+magpie plugin login today
+magpie plugin login today-global
+magpie sync
+```
+
+After updating the plugin: reinstall → restart Magpie → `magpie sync` → test.
+
+### Architecture
+
+```
+Agent (ZCode / OpenCode / …)
+   │
+   ▼
+Magpie gateway 127.0.0.1:3425
+   │  provider = today | today-global
+   │  baseURL = http://127.0.0.1:18542/v1, header X-Today-Flavor: cn|global
+   ▼
+today-magpie-bridge  127.0.0.1:18542   (started and watched by the plugin)
+   │
+   ▼
+api.todayai.cn (CN)  /  api.today.ai (Global)
+```
+
+### Reverse-engineered API
+
+| Purpose | Request |
+|---|---|
+| Session token → short-lived JWT (CN) | `GET https://auth.todayai.cn/api/auth/token`, `Authorization: Bearer <session token>`, `Origin: http://today-desktop.localhost` → `{token}` (10 min) |
+| Refresh token → JWT (Global) | `POST https://auth.today.ai/api/auth/oauth2/token` (form: `grant_type=refresh_token`, `client_id`, `refresh_token`, `resource=https://api.today.ai`) → `{access_token, refresh_token, expires_in}` |
+| Model catalogue | `GET /v1/llm/models` → `{models:[{modelId}]}` (CN 42, Global 40) |
+| Switch model (account-wide) | `PUT /v1/model-services/selection` `{"optionId":"model.<id>"}`; unavailable models → `404 model_selection.option_unavailable`. (`PUT /v1/pricing/model-option` is Pro/admin only: 403 for free accounts.) |
+| Send message | `POST /v1/messages` `{"message":"…","clientMessageId":"<uuid>"}` → `202 {threadId}` |
+| Read reply | `GET /v1/messages?threadId=<id>` → poll until `role == assistant && isFinal` |
+| Plan / usage | `GET /v1/pricing/status` |
+| Health | `GET /health` (public), `GET /v1/users/me` (Bearer) |
+
+There is **no** OpenAI-style `/v1/chat/completions` upstream (404) and **no** function calling.
+
+### Credential storage (Electron safeStorage)
+
+```
+%APPDATA%\Today CN\Local State                 → os_crypt.encrypted_key (DPAPI, 32-byte AES key)
+%APPDATA%\Today CN\account-credentials.head     (v10 = nonce|tag|AES-GCM)
+%APPDATA%\Today CN\account-credentials.slot-a   → {generation, record:{accessToken, refreshCredential, user}}
+%APPDATA%\Today CN\account-credentials.slot-b   → same, two-slot rotation
+```
+
+### Model availability (measured 2026-12-05)
+
+- **CN — 11 selectable**: `deepseek-v4.1-flash`, `glm-5.4`, `glm-5.3`, `glm-5.3-flash`,
+  `qwen3.8-max`, `qwen3.8-flash`, `hy4`, `hy4-flash`, `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `minimax-m4`
+- **Global (free plan) — 4 selectable** (all 1× free): `deepseek-v4.1-flash`, `glm-5.3-flash`,
+  `qwen3.8-flash`, `gpt-6-luna`
+- Everything else returns `model_selection.option_unavailable`.
+
+### Limitations
+
+- No tool calling; chat only.
+- Model selection is account-wide (it also changes the model in the Today client).
+- Replies are polled (~1 s), not truly streamed; 4–7 s per reply.
+- Chat history is flattened into one text message per request.
+- Global free plan cannot use Claude / GPT-6 Astra / Grok.
+
+### Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `TODAY_BRIDGE_PORT` | Port (default `18542`) |
+| `TODAY_BRIDGE_HOST` | Bind address (default `127.0.0.1`) |
+| `TODAY_FLAVOR` | `cn` (default) or `global` |
+| `TODAY_API` / `TODAY_AUTH` | Override API / auth base URLs |
+| `TODAY_PROBE_MODELS` | `1` = probe selectable models and cache the result |
+| `TODAY_BRIDGE_LOG` | Bridge log path (set automatically by the plugin) |
+
+### Uninstall
+
+```bash
+magpie plugin rm https://github.com/duruoxian/today-magpie-bridge
+```
+
+### Disclaimer
+
+For personal study and research only — it reuses the sign-in of your own account. Respect Today's
+terms of service. The upstream API may change at any time.
