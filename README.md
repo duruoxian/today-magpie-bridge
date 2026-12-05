@@ -15,11 +15,29 @@
 | `today-global` | Today (Global) | `C:\Program Files\Today`，数据 `%APPDATA%\Today` | `api.today.ai` |
 
 两个供应商共用一个本地桥（`127.0.0.1:18542`），请求带 `X-Today-Flavor: cn|global` 区分。
-登录态从各自桌面客户端的凭据文件现读现解；在 Magpie 里点「登录」只是把桌面端的登录登记进来：
+登录在 Magpie 里完成：点「登录」时读一次桌面端的会话令牌，换成 JWT 存进 Magpie 的
+`plugin-auth.json`，之后**由 Magpie 自动续期**（JWT 只有 10 分钟，插件用 `refresh` 钩子
+在到期前换新的）。**桌面客户端不需要一直开着**，关掉、退出甚至卸载都不影响；
+只有令牌被服务端撤销时才需要回桌面端登录一次、再点「登录」。
 ```
 magpie plugin login today
 magpie plugin login today-global
 ```
+
+
+### 登录与续期
+
+```
+magpie plugin login today          # 读一次桌面端 Today CN 的会话令牌 → 换 JWT → 存进 Magpie
+magpie plugin login today-global   # 同上，国际版
+```
+
+- 存的 `access` 是真 JWT（CN 10 分钟 / Global 约 1 小时），`refresh` 是 32 字符长期令牌。
+- Magpie 到期前调用插件的 `refresh` 钩子：CN 用 `GET /api/auth/token`，Global 用
+  `POST /api/auth/oauth2/token`（Global 会轮换 refresh_token，插件把新的交回 Magpie）。
+- 存的长期令牌被撤销时，插件的 `refresh` 会回退读一次桌面端凭据；都失败就需要重新登录。
+- 桥收到请求时优先用请求头里的 `Authorization: Bearer <JWT>`，**完全不读桌面文件**；
+  只有 curl 调试（没带 token）时才回退读凭据文件。
 
 ### 国际版的差异
 - 凭据槽位格式相同（v10 + DPAPI + AES-GCM），但只有 `slot-a`。
