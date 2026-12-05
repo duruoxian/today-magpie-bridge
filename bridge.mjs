@@ -54,7 +54,8 @@ export const FLAVORS = {
     api: "https://api.today.ai",
     auth: "https://auth.today.ai",
     origin: "http://today-desktop.localhost",
-    oauthClientId: "",
+    oauthClientId: "Bh2VwEojzfuJw4kBGuLQf3wxGEoupUnx",
+    authStyle: "oauth2", // 国际版走 POST /api/auth/oauth2/token（国内版是 GET /api/auth/token）
   },
 };
 
@@ -134,14 +135,34 @@ async function accessToken(flavor) {
   if (tokenCache.token && tokenCache.dir === flavor.userData && tokenCache.exp - now > 60) {
     return tokenCache.token;
   }
-  // better-auth 会话令牌 → 短期 JWT
-  const r = await fetch(new URL("/api/auth/token", flavor.auth), {
-    headers: { Authorization: `Bearer ${rec.refreshCredential}`, Origin: flavor.origin },
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!r.ok) throw new Error(`today auth ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  const j = await r.json();
-  const token = j.token || j.accessToken;
+  let token;
+  if (flavor.authStyle === "oauth2") {
+    // 国际版：POST /api/auth/oauth2/token（form），返回 access_token
+    const form = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: flavor.oauthClientId,
+      refresh_token: rec.refreshCredential,
+      resource: flavor.api,
+    });
+    const r = await fetch(new URL("/api/auth/oauth2/token", flavor.auth), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: flavor.origin },
+      body: form.toString(),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!r.ok) throw new Error(`today oauth2 ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    const j = await r.json();
+    token = j.access_token || j.token;
+  } else {
+    // 国内版：GET /api/auth/token（Bearer 会话令牌），返回 token
+    const r = await fetch(new URL("/api/auth/token", flavor.auth), {
+      headers: { Authorization: `Bearer ${rec.refreshCredential}`, Origin: flavor.origin },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`today auth ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    const j = await r.json();
+    token = j.token || j.accessToken;
+  }
   if (!token) throw new Error("today auth returned no token");
   tokenCache = { token, exp: jwtExp(token), dir: flavor.userData };
   log(`token refreshed (${Math.max(0, tokenCache.exp - now)}s)`);
@@ -309,7 +330,13 @@ function buildPrompt(messages) {
 
 async function ask(flavor, messages, modelId, { timeoutMs = 180000, pollMs = 1000 } = {}) {
   return serialize(async () => {
-    await selectModel(flavor, modelId);
+    try {
+      await selectModel(flavor, modelId);
+    } catch (e) {
+      // 国际版免费账号无权切模型（403 auth.forbidden），但对话本身可用：
+      // 不切换，直接用账号当前选中的模型回答，并如实记日志。
+      log(`select ${modelId} failed, using current model: ${e.message}`);
+    }
     const key = threadKey(flavor, messages);
     const prompt = buildPrompt(messages);
     const existing = getThread(key);

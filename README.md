@@ -5,6 +5,31 @@
 
 > Today 没有公开的模型 API。本项目通过分析客户端（Electron，`app.asar`）得到的接口与鉴权流程实现本地桥。
 
+## 双供应商（WorkBuddy 同款）
+
+一个插件导出两个 hook 函数，Magpie 里显示成两个独立供应商，各自登录、各自显示状态：
+
+| 供应商 id | 名称 | 客户端 | API |
+|---|---|---|---|
+| `today` | Today (CN) | `C:\Program Files\Today CN`，数据 `%APPDATA%\Today CN` | `api.todayai.cn` |
+| `today-global` | Today (Global) | `C:\Program Files\Today`，数据 `%APPDATA%\Today` | `api.today.ai` |
+
+两个供应商共用一个本地桥（`127.0.0.1:18542`），请求带 `X-Today-Flavor: cn|global` 区分。
+登录态从各自桌面客户端的凭据文件现读现解；在 Magpie 里点「登录」只是把桌面端的登录登记进来：
+```
+magpie plugin login today
+magpie plugin login today-global
+```
+
+### 国际版的差异
+- 凭据槽位格式相同（v10 + DPAPI + AES-GCM），但只有 `slot-a`。
+- 刷新走 `POST https://auth.today.ai/api/auth/oauth2/token`（form：`grant_type=refresh_token&client_id=…&refresh_token=…&resource=https://api.today.ai`），返回 `access_token`。
+  CN 走 `GET https://auth.todayai.cn/api/auth/token`。
+- 国际版 `/v1/llm/models` 列 40 个模型（含 claude-*、gpt-*、grok-*）；当前账号是 `plan: free`，
+  `PUT /v1/pricing/model-option` 对**所有**模型返回 403 `auth.forbidden`，所以无法切换模型。
+  桥遇到该错误会降级：不切换，直接用账号当前在 Today 客户端里选中的模型回答（实测可用）。
+  想在 ZCode 里换模型，请先在 Today 国际版客户端里切换。
+
 ## 架构
 
 ```
@@ -12,12 +37,13 @@ Agent (ZCode/OpenCode/…)
    │
    ▼
 Magpie 网关 127.0.0.1:3425
-   │  provider = today（原生自定义供应商，url=http://127.0.0.1:18542/v1）
+   │  provider = today / today-global
+   │  自定义供应商指向 http://127.0.0.1:18542/v1，带 X-Today-Flavor 头
    ▼
 本桥 127.0.0.1:18542（本插件启动/看护）
    │
    ▼
-api.todayai.cn   （复用 Today 客户端登录态）
+api.todayai.cn（CN） / api.today.ai（Global）（各自复用客户端登录态）
 ```
 
 ## 逆向结论（2026-12-05，Today CN 1.29.0）
