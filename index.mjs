@@ -75,7 +75,29 @@ function makePlugin(flavor) {
             if (!r.ok) return provider.models;
             const j = await r.json();
             const out = {};
-            for (const m of j.data || []) out[m.name] = { id: m.name, name: m.name };
+            for (const m of j.data || []) {
+              // 每个模型自带 api.url：Magpie 的插件供应商靠这个定位端点
+              out[m.name] = {
+                id: m.name,
+                providerID: site.id,
+                name: m.name,
+                api: { id: m.name, url: api, npm: "@ai-sdk/openai-compatible" },
+                status: "active",
+                headers: {},
+                options: {},
+                cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+                limit: { context: 262144, output: 32768 },
+                capabilities: {
+                  temperature: true,
+                  reasoning: true,
+                  attachment: false,
+                  toolcall: false,
+                  input: { text: true, image: false, audio: false, video: false, pdf: false },
+                  output: { text: true, image: false, audio: false, video: false, pdf: false },
+                  interleaved: false,
+                },
+              };
+            }
             return Object.keys(out).length ? out : provider.models;
           } catch {
             return provider.models;
