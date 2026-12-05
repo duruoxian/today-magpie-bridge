@@ -8,12 +8,12 @@ import { readFileSync, existsSync } from "node:fs";
 export const flavors = {
   cn: {
     id: "today",
-    name: "Today (CN)",
+    name: "Today CN",
     userData: join(process.env.APPDATA || "", "Today CN"),
   },
   global: {
     id: "today-global",
-    name: "Today (Global)",
+    name: "Today Global",
     userData: join(process.env.APPDATA || "", "Today"),
     authStyle: "oauth2", // POST /api/auth/oauth2/token（国内版是 GET /api/auth/token）
   },
