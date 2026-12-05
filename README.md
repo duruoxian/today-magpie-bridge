@@ -72,7 +72,7 @@ api.todayai.cn（CN） / api.today.ai（Global）（各自复用客户端登录�
 |---|---|
 | 登录态 → 短期 JWT | `GET https://auth.todayai.cn/api/auth/token`，`Authorization: Bearer <session token>`，`Origin: http://today-desktop.localhost`；返回 `{token}`，有效期 **10 分钟** |
 | 模型目录 | `GET https://api.todayai.cn/v1/llm/models` → `{models:[{modelId}]}`（42 个） |
-| 切换模型（账号级） | `PUT /v1/pricing/model-option`，body `{"optionId":"model.<modelId>"}` |
+| 切换模型（账号级） | `PUT /v1/model-services/selection`，body `{"optionId":"model.<modelId>"}`（客户端真实用的接口）。不可用的模型回 404 `model_selection.option_unavailable`。旧的 `PUT /v1/pricing/model-option` 只有 Pro/管理员能用，免费账号一律 403 |
 | 发消息 | `POST /v1/messages`，body `{"message":"…","clientMessageId":"<uuid>"}` → `202 {threadId}` |
 | 取回复 | `GET /v1/messages?threadId=<id>` → `{data:[{role,content,isFinal,…}]}`，轮询到 `role=assistant && isFinal` |
 | 套餐 | `GET /v1/pricing/status` → plan、有效期、用量 |
@@ -102,16 +102,13 @@ api.todayai.cn（CN） / api.today.ai（Global）（各自复用客户端登录�
 - 有授权的模型：`PUT /v1/pricing/model-option` → **200**
 - 无授权的模型：瞬间 **503 `pricing.store_unavailable`**（不是服务挂了，也不是限流）
 
-本机账号（`manual_internal` 授权）2026-12-05 实测**可选 11 个**：
+本机账号 2026-12-05 实测：
 
-```
-deepseek-v4.1-flash  glm-5.4  glm-5.3  glm-5.3-flash
-qwen3.8-max  qwen3.8-flash  hy4  hy4-flash
-kimi-k3.1-pro  kimi-k3.1-pro-highspeed  minimax-m4
-```
-
-其余 31 个（claude-*、gpt-*、grok-*、deepseek-v4-pro、doubao-*、qwen3.7-*、
-glm-5.1/5.2、minimax-m3*、mimo、inkling、kimi-k2.6 等）全部 `pricing.store_unavailable`。
+- **国内版（CN）可选 11 个**：deepseek-v4.1-flash、glm-5.4、glm-5.3、glm-5.3-flash、
+  qwen3.8-max、qwen3.8-flash、hy4、hy4-flash、kimi-k3.1-pro、kimi-k3.1-pro-highspeed、minimax-m4
+- **国际版（Global，free 套餐）可选 4 个**（都是 1× 免费模型）：deepseek-v4.1-flash、
+  glm-5.3-flash、qwen3.8-flash、gpt-6-luna
+- 其余模型返回 404 `model_selection.option_unavailable`（套餐不含）。
 
 > 该接口有**速率限制**：连续快速 PUT 会让正常模型也短暂返回 503，所以桥不做实时全量探测，
 > 默认用实测白名单。要重新探测：`TODAY_PROBE_MODELS=1 node bridge.mjs`（每 1.5 秒一个，结果缓存 24 小时）。
