@@ -15,7 +15,7 @@ import { readFileSync, existsSync, writeFileSync, appendFileSync } from "node:fs
 import { join } from "node:path";
 import { homedir } from "node:os";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 const HOST = process.env.TODAY_BRIDGE_HOST || "127.0.0.1";
 const PORT = Number(process.env.TODAY_BRIDGE_PORT || 18542);
 const API = process.env.TODAY_API || "https://api.todayai.cn";

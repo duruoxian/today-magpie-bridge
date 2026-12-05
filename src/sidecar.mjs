@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_PORT, DEFAULT_FLAVOR } from "./providers.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const here = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_VERSION = (() => { try { return JSON.parse(readFileSync(path.join(here, "..", "package.json"), "utf8")).version; } catch { return ""; } })();
 export const bundledBridge = path.join(here, "..", "bridge.mjs");
 
 const starting = new Map();
@@ -31,7 +32,7 @@ async function isOurBridge(baseUrl, fetchImpl) {
     const res = await fetchImpl(`${baseUrl}/health`, { signal: AbortSignal.timeout(4000) });
     if (!res.ok) return false;
     const info = await res.json().catch(() => ({}));
-    return info?.status === "ok" && info?.bridge === "today";
+    return info?.status === "ok" && info?.bridge === "today" && (!PLUGIN_VERSION || info?.version === PLUGIN_VERSION);
   } catch {
     return false;
   }

@@ -1,6 +1,6 @@
 {
   "name": "today-magpie-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Magpie plugin: reuses the signed-in Today desktop client as an OpenAI/Anthropic-compatible local bridge (Today has no public model API)",
   "type": "module",
   "main": "./index.mjs",
