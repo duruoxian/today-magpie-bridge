@@ -41,23 +41,22 @@ function jwtExp(token) {
 }
 
 async function request(url, init, tries = 3) {
-  let lastErr;
-  for (let i = 0; i < tries; i++) {
+  for (let i = 0; ; i++) {
+    let r, text;
     try {
-      const r = await fetch(url, { ...init, signal: AbortSignal.timeout(20000) });
-      const text = await r.text();
-      if (r.ok) return JSON.parse(text || "{}");
-      const err = new Error(`${r.status} ${text.slice(0, 200)}`);
-      err.status = r.status;
-      throw err;
+      r = await fetch(url, { ...init, signal: AbortSignal.timeout(20000) });
+      text = await r.text();
     } catch (e) {
-      lastErr = e;
-      // 只对网络错误重试，4xx/5xx 直接抛
-      if (e.status) throw e;
+      // 只对网络错误重试，最后一次失败后不再等待。
+      if (i + 1 >= tries) throw e;
       await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+      continue;
     }
+    if (r.ok) return JSON.parse(text || "{}");
+    const err = new Error(`${r.status} ${text.slice(0, 200)}`);
+    err.status = r.status;
+    throw err;
   }
-  throw lastErr;
 }
 
 // mint 用长期令牌换一个新 JWT。

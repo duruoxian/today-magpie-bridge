@@ -4,6 +4,9 @@
   "description": "Magpie plugin: three steps to turn the signed-in Today desktop client into an OpenAI/Anthropic-compatible provider — install Node.js and sign in to Today, install this plugin, press Sign in",
   "type": "module",
   "main": "./index.mjs",
+  "scripts": {
+    "test": "node --test"
+  },
   "exports": {
     ".": "./index.mjs"
   },

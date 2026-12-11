@@ -31,7 +31,7 @@ async function isOurBridge(baseUrl, fetchImpl) {
   try {
     const res = await fetchImpl(`${baseUrl}/health`, { signal: AbortSignal.timeout(4000) });
     if (!res.ok) return false;
-    const info = await res.json().catch(() => ({}));
+    const info = await res.json();
     return info?.status === "ok" && info?.bridge === "today" && (!PLUGIN_VERSION || info?.version === PLUGIN_VERSION);
   } catch {
     return false;
@@ -111,7 +111,6 @@ export function watchBridge(args, intervalMs = 5000) {
     busy = true;
     try {
       if (!(await isOurBridge(baseUrl, fetchImpl))) {
-        starting.delete(port);
         await ensureBridge(args);
       }
     } catch (e) {
